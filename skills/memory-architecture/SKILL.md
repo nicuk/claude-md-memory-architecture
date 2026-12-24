@@ -27,10 +27,10 @@ confirm yours with `/memory` or its docs before relying on a row.
 | Layer | Enters context | Holds | Never holds |
 |---|---|---|---|
 | **Global** `~/.claude/CLAUDE.md` | every session, every repo | preferences true in a repo you haven't created yet | anything naming a stack, a path, a command or a project |
-| **Project root** `CLAUDE.md` / `AGENTS.md` | every session in the repo | the constitution: rules that forbid, require or disambiguate a decision, plus pointers to canonical docs | how-to (goes in a commands doc), history (goes in ADRs), descriptions of code (go in the code) |
+| **Project root** `CLAUDE.md` / `AGENTS.md` | every session in the repo; Claude Code reads `AGENTS.md` **only when no `CLAUDE.md` exists** (see below) | the constitution: rules that forbid, require or disambiguate a decision, plus pointers to canonical docs | how-to (goes in a commands doc), history (goes in ADRs), descriptions of code (go in the code) |
 | `CLAUDE.local.md` | every session, this checkout only | personal, uncommitted project preferences | anything a teammate also needs |
-| **Path-scoped rules** `.claude/rules/*.md` with `paths:` | on demand, when a matching file is read | invariants for a glob such as `**/migrations/**` or `src/billing/**` | rules with no `paths:`, which load every session like the root file |
-| **Folder** `CLAUDE.md` | on demand, when files in that subtree are read | local invariants the code cannot show: "frozen", "owned by X", "never import from Y", "generated, do not edit" | a list of what each file does, which rots on the next commit |
+| **Path-scoped rules** `.claude/rules/*.md` with `paths:` | on demand, when Claude reads, writes or edits a matching file | invariants for a glob such as `**/migrations/**` or `src/billing/**` | rules with no `paths:`, which load every session like the root file |
+| **Folder** `CLAUDE.md` | on demand, when Claude reads, writes or edits a file in that subtree | local invariants the code cannot show: "frozen", "owned by X", "never import from Y", "generated, do not edit" | a list of what each file does, which rots on the next commit |
 | **Memory index** `MEMORY.md` | every session, **first 200 lines or 25KB only** | one line per memory: a link and a hook | the finding itself |
 | **Memory topic files** | on demand, via the index | one fact each: user, feedback, project or reference | anything the repo already records |
 | **Repo docs**: ADRs, plans, postmortems, registries | on demand, via a pointer | decisions with rationale, measured evidence, the numbers a team relies on | volatile state |
@@ -43,18 +43,34 @@ confirm yours with `/memory` or its docs before relying on a row.
 expensive, state it in the right written layer so the agent plans around it, and also
 enforce it with a deny rule, a hook or CI, so that one skipped read can't break it.
 
-**Other agents read less.** `.claude/rules` and folder `CLAUDE.md` files reach Claude Code
-only. When Cursor or Codex also work in the repo, give a costly invariant one line in
-`AGENTS.md` too, and rely on CI or a git hook to hold it: those stop every agent, whoever is typing.
+**Each tool reads different files.** When more than one works in the repo, a rule in the wrong
+file is a rule that tool never sees:
+
+- **Claude Code** reads `AGENTS.md` by itself (v2.1.277 or later), but by default only when there
+  is no `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the working folder or above it.
+  Add any one of them and every `AGENTS.md` below it stops loading. Where both exist,
+  put `@AGENTS.md` in the `CLAUDE.md`. The audit reports the ones that don't (`agents-md-unread`).
+  It assumes sessions start at the repo root: one started in a folder with its own `CLAUDE.md` skips
+  a root `AGENTS.md` too, and the audit doesn't check for that.
+- **Codex** reads one `AGENTS.md` per folder from the root down to where it works, and stops
+  adding them once they total 32 KiB by default. Keep them well under it (`codex-cap`).
+- **opencode** reads `AGENTS.md`, or `CLAUDE.md` in a folder that has no `AGENTS.md`.
+- `.claude/rules` is Claude Code's alone. Give a costly invariant one line in `AGENTS.md` too, and
+  rely on CI or a git hook to hold it: those stop every agent, whoever is typing.
+
+If several tools each need their own file, keep one source and generate the rest from it. The
+audit walks other tools' folders too (`.codex/`, `.opencode/`, `.cursor/rules/`,
+`.github/copilot-instructions.md`), so a generated copy with a dead pointer doesn't go unnoticed.
 
 **Load timing matters for planning.** A folder `CLAUDE.md` or a path-scoped rule loads
-only once a matching file is read. Creating a new file, or planning before reading
-anything, never triggers it. So a constraint that shapes the plan ("don't touch
+only once Claude reads, writes or edits a matching file, and by then it has already
+planned. A change made with a shell command such as `sed -i` doesn't load it at all. So a constraint that shapes the plan ("don't touch
 `billing/` until 2026-12-31") needs one line in the root file. The detail can stay local.
 
 A few facts decide most placements. Parent-directory `CLAUDE.md` files load at startup.
 All worktrees of one repo share a single auto-memory directory. `@path` imports resolve
-relative to the importing file and go at most 4 hops deep. An index entry past line 200
+relative to the importing file and go at most 4 hops deep. An on-demand file past about
+40,000 characters (more in a 1M context window) is cut short, so keep folder files and scoped rules small. An index entry past line 200
 is invisible, and so is the memory it points to.
 
 ### Routing a new fact
@@ -256,7 +272,7 @@ not quality.
 | # | Criterion | Evidence |
 |---|---|---|
 | 1 | Global file is universal only, under about 60 lines, and holds no one-time instructions | script: `global-*` clean |
-| 2 | Root `CLAUDE.md`/`AGENTS.md` exists, is tracked, and holds only decision-changing rules plus pointers | read it; `root-missing` and `agent-file-size` clean |
+| 2 | Root `CLAUDE.md`/`AGENTS.md` exists, is tracked, and holds only decision-changing rules plus pointers | read it; `root-missing`, `agent-file-size`, `agents-md-unread` and `codex-cap` clean |
 | 3 | Folder or path-scoped files exist only where a local invariant exists, and every scope matches files | `rule-dead-scope` clean; spot-check 3 |
 | 4 | Memory index under budget with hook-length lines; nothing truncated or orphaned | `index-*` and `memory-orphan` clean |
 | 5 | Memory files hold one fact each, with type, Why (for feedback) and absolute dates | `memory-*` warnings under 10% of files |

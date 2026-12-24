@@ -55,6 +55,12 @@ ROOT_CLAUDE_MAX_LINES = 300     # past this, it gets skimmed
 # the commands for that package) and the one clearly bloated folder file was 320 lines. At 60
 # the warning was mostly noise; 100 still catches the bloated case.
 FOLDER_CLAUDE_MAX_LINES = 100
+# The same two budgets in bytes, at about 80 a line: a few very long lines cost as much as many short ones,
+# and a 42 KB AGENTS.md under 300 lines passed without a word until 1.5.0.
+ROOT_CLAUDE_MAX_BYTES = 24_000
+FOLDER_CLAUDE_MAX_BYTES = 8_000
+AGENTS_UNREAD_MAX_SHARE = 0.1   # lines of an AGENTS.md that may be missing from CLAUDE.md before it's a different file
+CODEX_MAX_BYTES = 32 * 1024     # Codex stops adding AGENTS.md files here (`project_doc_max_bytes`, its default)
 MEMORY_FILE_MAX_BYTES = 4000    # one fact; longer means several facts
 DRAFT_LINE_MAX_CHARS = 150      # --draft-index: a hook is what it is and when it matters
 DRAFT_TITLE_MAX_CHARS = 60      # --draft-index: leaves most of the line for the hook
@@ -64,6 +70,14 @@ DRAFT_NAME = "MEMORY.draft.md"  # the only file this script ever writes outside 
 DOT_CLAUDE_DIRS = {"rules", "agents", "commands", "skills", "output-styles"}
 SKIP_DIRS = {"node_modules", ".git", ".next", "dist", "build", ".venv", "venv",
              "__pycache__", ".turbo", "coverage", ".claude"}
+# Dot-folders that hold caches, installed packages or copies, never instructions someone wrote for an agent.
+SKIP_DOT_DIRS = {".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".eggs", ".hypothesis",
+                 ".ipynb_checkpoints", ".yarn", ".pnpm-store", ".npm", ".cargo", ".gradle", ".terraform", ".nuxt",
+                 ".svelte-kit", ".parcel-cache", ".docusaurus", ".expo", ".vercel", ".netlify", ".serverless",
+                 ".direnv", ".worktrees"}
+AGENT_FILES = {"CLAUDE.md", "AGENTS.md", "AGENTS.override.md"}
+# Other tools' instruction files, by where each tool looks for them.
+TOOL_RULE_DIRS = {(".cursor", "rules"), (".github", "instructions")}
 
 BACKTICK_PATH = re.compile(r"`([A-Za-z0-9_./\-]+/[A-Za-z0-9_.\-]+\.[A-Za-z0-9]{1,6})`")
 # Claude Code's `@path` import. Needs a file extension, so an npm scope (`@types/node`) or a
@@ -485,9 +499,15 @@ def check_global(path: Path, r: Report) -> None:
 
 # ---------------------------------------------------------------- repo files
 
+def other_dot_folder(repo: Path, md: Path) -> bool:
+    """Is this file under a dot-folder other than `.claude/`: another tool's folder, like `.codex/`?"""
+    return any(part.startswith(".") and part != ".claude" for part in md.relative_to(repo).parts[:-1])
+
+
 def md_files(repo: Path) -> list[Path]:
-    """Every markdown file an agent might read: dependency and build folders, nested repositories and
-    worktrees are skipped, and so are dot-folders, except the agent-facing parts of `.claude/`."""
+    """Every markdown file an agent might read. Dependency, build and cache folders, nested repositories
+    and worktrees are skipped, and only the agent-facing parts of `.claude/` are read. Other dot-folders
+    are walked, because each tool keeps its instructions in its own (`.codex/`, `.opencode/`)."""
     out: list[Path] = []
     dot = repo / ".claude"
     for root, dirs, files in os.walk(repo):
@@ -497,9 +517,10 @@ def md_files(repo: Path) -> list[Path]:
         elif dot in here.parents:             # a rule or skill folder may be called build or dist
             dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (here / d / ".git").exists())
         else:
-            dirs[:] = sorted(d for d in dirs if ((d == ".claude" and here == repo)
-                             or (d not in SKIP_DIRS and not d.startswith("."))) and not (here / d / ".git").exists())
-        out += [Path(root) / f for f in sorted(files) if f.endswith(".md")]
+            dirs[:] = sorted(d for d in dirs if ((d == ".claude" and here == repo) or d not in SKIP_DIRS | SKIP_DOT_DIRS)
+                             and not (here / d / ".git").exists() and not (here / d / "pyvenv.cfg").exists())
+        rules = here.relative_to(repo).parts[:2] == (".cursor", "rules")      # Cursor's rules are .mdc files
+        out += [here / f for f in sorted(files) if f.endswith(".md") or (rules and f.endswith(".mdc"))]
     return out
 
 
@@ -517,16 +538,22 @@ def bundle_of(md: Path, bundles: list[Path], repo: Path) -> Path | None:
 
 def coverage(repo: Path, md: Path, bundles: list[Path]) -> str | None:
     """How the walk test covers one markdown file: 'agent' (every pointer; a dead one FAILs),
-    'dot' (an agent, command or skill under `.claude/`; every pointer, a dead one WARNs),
+    'dot' (an agent, command or skill under `.claude/`, or a Cursor or Copilot rule; every pointer,
+    a dead one WARNs),
     'backticks' (backticked paths only), 'bundle' (a skill's markdown links; its backticked
     paths usually name files in the repo it is used on) or None (not agent-facing)."""
     parts = md.relative_to(repo).parts
-    if md.name in {"CLAUDE.md", "AGENTS.md"} or parts[:2] == (".claude", "rules"):
+    if parts[:2] == (".claude", "rules") or parts == (".github", "copilot-instructions.md"):
         return "agent"
-    if parts[0] == ".claude":
+    # An AGENTS.md inside a skill installed to `.agents/skills/` is that skill's text, not this repo's rules.
+    if md.name in AGENT_FILES and not (other_dot_folder(repo, md) and bundle_of(md, bundles, repo)):
+        return "agent"
+    if parts[0] == ".claude" or parts[:2] in TOOL_RULE_DIRS:
         return "dot"
     if bundle_of(md, bundles, repo):
         return "bundle"
+    if other_dot_folder(repo, md):
+        return None                               # a tool's own notes and reports: listed by the census, not walked
     if md.name in {"CONTEXT.md", "README.md"}:
         return "backticks"
     return None
@@ -812,6 +839,57 @@ WALK_MSG = {
 }
 
 
+def folders_down_to(repo: Path, folder: Path) -> list[Path]:
+    """`repo`, then each folder on the way down to `folder`, itself included."""
+    rel = folder.relative_to(repo).parts
+    return [repo.joinpath(*rel[:i]) for i in range(len(rel) + 1)]
+
+
+def with_imports(repo: Path, start: list[Path]) -> set[Path]:
+    """These files and every file inside `repo` they reach by `@path` import, up to Claude Code's 4 hops."""
+    seen, layer = {p.resolve() for p in start}, list(start)
+    for _ in range(4):
+        found = [(md.parent / t).resolve() for md in layer for kind, t, _ in pointers(read(md), True) if kind == "import"]
+        layer = [p for p in dict.fromkeys(found) if p not in seen and repo.resolve() in p.parents and p.is_file()]
+        seen |= set(layer)
+    return seen
+
+
+def check_agents_md(repo: Path, docs: list[Path], bundles: list[Path], r: Report) -> None:
+    """Does each AGENTS.md reach the tools it is written for? Claude Code reads none of them once a
+    CLAUDE.md sits beside or above it, and Codex stops adding them at a combined size."""
+    own = [d for d in docs if d.name in {"AGENTS.md", "AGENTS.override.md"} and d.parent != repo / ".claude"
+           and not other_dot_folder(repo, d) and not bundle_of(d, bundles, repo)]
+    size: dict[Path, int] = {}                    # Codex reads one file a folder, the override first, skipping empty ones
+    for d in sorted(own, key=lambda p: p.name == "AGENTS.override.md"):
+        if read(d).strip():
+            size[d.parent] = d.stat().st_size               # as on disk, which is what Codex reads: CRLF counts
+    for folder in sorted(size):
+        total = sum(size.get(f, 0) for f in folders_down_to(repo, folder))
+        if total > CODEX_MAX_BYTES >= total - size[folder]:       # once, at the file that crosses the line
+            name = "AGENTS.override.md" if folder / "AGENTS.override.md" in own else "AGENTS.md"
+            r.add("WARN", "codex-cap", (folder / name).relative_to(repo).as_posix(),
+                  f"{total} bytes of AGENTS.md from the root down to here; by default Codex stops adding them at "
+                  f"{CODEX_MAX_BYTES}, so it may never read the end. Trim, split by folder, or raise `project_doc_max_bytes`")
+
+    lines = lambda p: {x.strip() for x in read(p).splitlines() if x.strip()}
+    for md in own:
+        if md.name != "AGENTS.md":
+            continue
+        claude = [f / n for f in folders_down_to(repo, md.parent) for n in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+                  if (f / n).is_file()]
+        reached = with_imports(repo, claude)
+        if not claude or md.resolve() in reached:
+            continue
+        # One set of rules generated into both files is fine, bar a few lines meant for one tool.
+        mine = lines(md)
+        unread = mine - set().union(*(lines(p) for p in reached))
+        if len(unread) > len(mine) * AGENTS_UNREAD_MAX_SHARE:
+            r.add("WARN", "agents-md-unread", md.relative_to(repo).as_posix(),
+                  f"{len(unread)} of its {len(mine)} lines never reach Claude Code: by default it reads CLAUDE.md files only once "
+                  f"`{claude[-1].relative_to(repo).as_posix()}` exists. Add an `@` import of this file there, or repeat the rules that matter")
+
+
 def check_repo(repo: Path, r: Report) -> None:
     roots = [repo / "CLAUDE.md", repo / "AGENTS.md", repo / ".claude" / "CLAUDE.md"]
     if not any(p.exists() for p in roots):
@@ -823,6 +901,7 @@ def check_repo(repo: Path, r: Report) -> None:
 
     docs = md_files(repo)
     bundles = skill_dirs(docs)
+    check_agents_md(repo, docs, bundles, r)
     pending: list[tuple[str, str, str, str, list[str], list[str]]] = []
     for md in docs:
         mode = coverage(repo, md, bundles)
@@ -830,12 +909,17 @@ def check_repo(repo: Path, r: Report) -> None:
             continue
         rel = md.relative_to(repo).as_posix()
         text = read(md)
-        if md.name in {"CLAUDE.md", "AGENTS.md"}:
-            n = len(text.splitlines())
-            limit = ROOT_CLAUDE_MAX_LINES if md.parent in (repo, repo / ".claude") else FOLDER_CLAUDE_MAX_LINES
-            if n > limit:
-                r.add("WARN", "agent-file-size", rel, f"{n} lines; budget {limit}. Move how-to and history out; keep rules that change a decision")
-            if tracked is not None and rel not in tracked:
+        if md.name in AGENT_FILES and mode == "agent":
+            n, size = len(text.splitlines()), len(text.encode("utf-8"))
+            # A tool's folder at the root (`.claude/`, `.codex/`) holds a root file, not a folder's local rules.
+            whole = md.parent == repo or (md.parent.parent == repo and md.parent.name.startswith("."))
+            limit, cap = ((ROOT_CLAUDE_MAX_LINES, ROOT_CLAUDE_MAX_BYTES) if whole
+                          else (FOLDER_CLAUDE_MAX_LINES, FOLDER_CLAUDE_MAX_BYTES))
+            if n > limit or size > cap:
+                r.add("WARN", "agent-file-size", rel, f"{n} lines, {size} bytes (~{size // 4} tokens); budget {limit} lines or "
+                      f"{cap} bytes. Move how-to and history out; keep rules that change a decision")
+            # A file generated into another tool's folder may be gitignored on purpose, like any generated view.
+            if tracked is not None and rel not in tracked and not (other_dot_folder(repo, md) and git_ignored(repo, [rel])):
                 r.add("WARN", "agent-file-untracked", rel, "not tracked in git — teammates and clean clones never see it")
 
         fm = frontmatter(text)
@@ -1044,6 +1128,19 @@ def self_test_repo() -> tuple[list[tuple[str, bool, str]], set[str]]:
         ".claude/rules/build/deep.md": '---\npaths:\n  - "src/**"\n---\nSee `src/app/build_rule_gone.ts`.\n',
         ".claude/skills/build/SKILL.md": "Read [the steps](steps_absent.md).\n",
     }
+    long_rule = "- " + "x" * 400 + "\n"
+    files.update({
+        # Under the line budget, over the byte budget: a few very long lines.
+        "wide/CLAUDE.md": long_rule * (FOLDER_CLAUDE_MAX_BYTES // len(long_rule) + 1),
+        # Other tools' folders. A generated file there is walked like a root file; caches and reports aren't.
+        ".codex/AGENTS.md": "Start at `src/app/codex_gone.ts`.\n" + "- a rule\n" * (FOLDER_CLAUDE_MAX_LINES + 20),
+        ".github/copilot-instructions.md": "Start at `src/app/copilot_gone.ts`.\n",
+        ".cursor/rules/style.mdc": "Match `src/app/cursor_gone.ts`.\n",
+        ".tool/report.md": "Found `src/app/report_gone.ts`.\n",
+        ".pytest_cache/README.md": "See `src/app/cache_gone.ts`.\n",
+        ".agents/skills/pack/SKILL.md": "Read [all](AGENTS.md).\n",
+        ".agents/skills/pack/AGENTS.md": "- a rule from `src/app/pack_gone.ts`\n" * (FOLDER_CLAUDE_MAX_LINES + 20),
+    })
     with tempfile.TemporaryDirectory() as t:
         p = Path(t) / "repo"
         for name, body in files.items():
@@ -1081,6 +1178,7 @@ def self_test_repo() -> tuple[list[tuple[str, bool, str]], set[str]]:
             (solo / name).write_text(body, encoding="utf-8")
         rs = Report()
         check_repo(solo, rs)
+        many, many_fired = self_test_many_tools(Path(t))
     fs = r.findings
 
     def at(where: str, check: str = "", level: str = "", text: str = "") -> list[dict]:
@@ -1167,12 +1265,58 @@ def self_test_repo() -> tuple[list[tuple[str, bool, str]], set[str]]:
          str([f for f in fs if "worktree" in f["where"] + f["msg"]])),
         ("nested-repo-skipped", not said("nested_gone") and not [f for f in fs if f["where"].startswith("vendor/")],
          str([f for f in fs if "vendor" in f["where"]])),
+        ("agent-file-bytes-counted", bool(at("wide/CLAUDE.md", "agent-file-size", "WARN")), str(at("wide/CLAUDE.md"))),
+        ("tool-folder-walked", bool(at(".codex/AGENTS.md", "walk-test", "FAIL", "codex_gone"))
+         and bool(at(".github/copilot-instructions.md", "walk-test", "FAIL", "copilot_gone")), str(said("codex_gone") + said("copilot_gone"))),
+        ("tool-folder-gets-root-budget", not at(".codex/AGENTS.md", "agent-file-size"), str(at(".codex/AGENTS.md"))),
+        ("cursor-rule-walked", bool(at(".cursor/rules/style.mdc", "walk-test", "WARN", "cursor_gone")), str(said("cursor_gone"))),
+        ("tool-notes-listed-not-walked", not said("report_gone") and cen.get(".tool/report.md") == "not checked",
+         cen.get(".tool/report.md", "missing from the census")),
+        ("cache-folders-skipped", not said("cache_gone") and ".pytest_cache/README.md" not in cen, str(said("cache_gone"))),
+        ("installed-skill-agents-md-quiet", not [f for f in fs if f["where"].startswith(".agents/")],
+         str([f for f in fs if f["where"].startswith(".agents/")])),
+        *many,
         ("untracked-agent-file-warns", bool(at("scratch/CLAUDE.md", "agent-file-untracked", "WARN")), str(at("scratch/CLAUDE.md"))),
         ("census-classifies", cen.get("skills/demo/SKILL.md", "").startswith("skill")
          and cen.get(".claude/agents/reviewer.md", "").endswith("WARNs")
          and cen.get("docs/AGENTS.md", "").endswith("FAILs") and cen.get("docs/guide.md") == "not checked",
          str({k: v for k, v in cen.items() if k in ("skills/demo/SKILL.md", ".claude/agents/reviewer.md", "docs/guide.md")})),
-    ], {f["check"] for f in fs}
+    ], {f["check"] for f in fs} | many_fired
+
+
+def self_test_many_tools(t: Path) -> tuple[list[tuple[str, bool, str]], set[str]]:
+    """Repositories set up for several tools at once: which AGENTS.md files reach Claude Code and Codex.
+    Also returns the names of the checks that fired."""
+    rules = "".join(f"- rule {i}\n" for i in range(40))
+    half = "- " + "y" * (CODEX_MAX_BYTES // 2) + "\n"
+    layouts = {
+        # CLAUDE.md hides an AGENTS.md it doesn't import; naming it in words or in backticks isn't an import.
+        "hidden": {"CLAUDE.md": "Read AGENTS.md, or `@AGENTS.md`, first.\n", "AGENTS.md": rules},
+        "local": {"CLAUDE.local.md": "- mine\n", "AGENTS.md": rules},
+        "nested": {"CLAUDE.md": "- a rule\n", "pkg/AGENTS.md": rules},
+        # The three healthy setups: only AGENTS.md, an import (here through a second file), one source generated into both.
+        "alone": {"AGENTS.md": rules, "pkg/AGENTS.md": rules},
+        "imported": {".claude/CLAUDE.md": "@../docs/shared.md\n", "docs/shared.md": "@../AGENTS.md\n", "AGENTS.md": rules},
+        "generated": {"CLAUDE.md": rules + "- for Claude\n", "AGENTS.md": rules + "- for Codex\n", ".opencode/AGENTS.md": rules},
+        # Codex's cap is on the files from the root down to a folder, taken together.
+        "chain": {"AGENTS.md": half, "a/AGENTS.md": half, "a/b/AGENTS.md": "- more\n"},
+        "siblings": {"a/AGENTS.md": half, "b/AGENTS.md": half},
+        "override": {"AGENTS.md": half, "a/AGENTS.md": half, "a/AGENTS.override.md": "- short\n"},
+    }
+    got: dict[str, list[tuple[str, str]]] = {}
+    for name, files in layouts.items():
+        root = t / "tools" / name
+        for rel, body in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body, encoding="utf-8")
+        docs, r = md_files(root), Report()
+        check_agents_md(root, docs, skill_dirs(docs), r)
+        got[name] = sorted((f["check"], f["where"]) for f in r.findings)
+    want = {"hidden": [("agents-md-unread", "AGENTS.md")], "local": [("agents-md-unread", "AGENTS.md")],
+            "nested": [("agents-md-unread", "pkg/AGENTS.md")], "alone": [], "imported": [], "generated": [],
+            "chain": [("codex-cap", "a/AGENTS.md")], "siblings": [], "override": []}
+    return ([(f"many-tools-{name}", got[name] == want[name], f"got {got[name]}, want {want[name]}") for name in layouts],
+            {check for found in got.values() for check, _ in found})
 
 
 def run_main(args: list[str], config: Path) -> tuple[int, str, str]:
