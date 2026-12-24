@@ -210,9 +210,9 @@ Every FAIL was then checked by hand:
   fixes both, and the self-test plants each case so it can't come back.
 
 **Rerun with 1.5.0's new checks** (2026-12-24, 91 checkouts on the same machine, copies and
-worktrees included): three new warnings, in two repositories, all real. In one, most of a large
-`AGENTS.md` never reached Claude Code, because the `CLAUDE.md` beside it didn't import it, and the
-file was also past Codex's cap. In the other, `AGENTS.md` was 4 bytes under that cap in git and
+worktrees included): three new warnings, in two repositories. One keeps `AGENTS.md` by hand as
+Codex's copy of `CLAUDE.md`. Most of its lines were no longer in `CLAUDE.md`, so the two tools were
+working from different rules, and the file was also past Codex's cap. In the other, `AGENTS.md` was 4 bytes under that cap in git and
 over it on a Windows disk, where line endings add bytes. A first draft of the checks also raised
 four false alarms on files inside installed skills. They're fixed, and planted in the self-test.
 
