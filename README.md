@@ -30,7 +30,7 @@ Most memory setups fail in one of three ways:
 Cairn Memory is a skill for Claude Code. It fixes the first two, shows you which rules
 need a check for the third, and gives you a script that proves the fix holds:
 
-![The audit script's self-test passes all 25 checks, then an audit of a memory folder finds an orphaned memory, a duplicate index entry and two files each claiming to be the current direction.](assets/audit-demo.svg)
+![The audit script's self-test passes all 27 checks, then an audit of a memory folder finds an orphaned memory, a duplicate index entry and two files each claiming to be the current direction.](assets/audit-demo.svg)
 
 *Real output, from a small made-up memory folder.*
 
@@ -52,10 +52,12 @@ months, you have probably seen these problems:
   work.
 
 None of this means the AI is getting worse. It means your project's memory is scattered,
-stale or in the wrong place. Cairn Memory gives every agent **one shared memory**:
-`AGENTS.md` is read by Claude Code, Cursor and Codex. Some layers are Claude Code's
-alone, such as `.claude/rules` and folder `CLAUDE.md` files. So a rule that matters gets
-one line in `AGENTS.md` as well, and a CI check or git hook that stops every agent. It
+stale or in the wrong place. Cairn Memory gives every agent **one shared memory**, in
+`AGENTS.md`. Cursor and Codex read it. Claude Code reads it too, but by default only when the
+project has no `CLAUDE.md`: with both files and no import between them, Claude never sees
+`AGENTS.md` and says nothing about it. The audit catches that. Some layers are Claude Code's
+alone, such as `.claude/rules`. So a rule that matters gets one line in `AGENTS.md` as well,
+and a CI check or git hook that stops every agent. It
 also records what has already been decided, so settled questions stay settled.
 
 You don't need to know where any of these files live. Ask in plain words:
@@ -74,7 +76,8 @@ You don't need to know where any of these files live. Ask in plain words:
 | **Claude stops redoing research** | Registries for evidence you've already gathered, one-line "read this first" pointers, and a closed-questions ledger, so settled questions stay settled. |
 | **Memory that doesn't mislead** | Every file path an agent is told to follow must exist, no memory hides outside the index, and there is exactly one current direction. The script catches these signs of staleness. Whether a note is still *true* is something only the code can say, so the skill tells Claude to check a memory against the code before acting on it. Each rule comes from a real incident. |
 | **A clear answer to "where does this go?"** | A routing table for every layer: global and project `CLAUDE.md`, `AGENTS.md`, `CLAUDE.local.md`, folder files, path-scoped `.claude/rules`, auto memory, repo docs, generated status files, recall tools, and deny rules, hooks and CI. It covers when each one loads and what that costs. |
-| **Rules that can't be skipped** | Which rules to write down, which to enforce with a permission deny rule, hook or CI step, and why a folder `CLAUDE.md` alone won't stop Claude creating a new file in a frozen folder. In a binding file, each rule says what enforces it, and the audit flags one that doesn't. |
+| **Rules that can't be skipped** | Which rules to write down, which to enforce with a permission deny rule, hook or CI step, and why a folder `CLAUDE.md` alone won't protect a frozen folder: it loads after Claude has planned the change. In a binding file, each rule says what enforces it, and the audit flags one that doesn't. |
+| **Every tool gets the rules** | Flags an `AGENTS.md` that Claude Code never reads because a `CLAUDE.md` hides it, and `AGENTS.md` files that together pass the 32 KiB where Codex stops adding them by default. Instruction files in `.codex/`, `.opencode/`, `.cursor/rules/` and `.github/` are checked too. |
 | **Skills and agent files that don't ship broken** | Links inside a skill's own folder must resolve. Agents, commands and skills under `.claude/` are checked too, and `--census` shows which files the check covers. |
 | **A score you can defend** | A 0–10 rubric where every point cites evidence, and things it couldn't see are marked N/A rather than scored 0. |
 
@@ -125,12 +128,12 @@ same research"*.
 
 ## The script
 
-`skills/memory-architecture/scripts/audit_memory.py` runs 25 checks that give the same
+`skills/memory-architecture/scripts/audit_memory.py` runs 27 checks that give the same
 answer every time. Examples: an index past its load cap, memories missing from the
 index, one file indexed twice, several files each claiming to be the current direction,
 backticked paths, `@` imports and links that don't exist, `.claude/rules` globs that match
-nothing, a skill whose links into its own folder are dead, a binding rule that names no
-enforcer, and project-specific lines in your global file.
+nothing, an `AGENTS.md` that never reaches Claude Code, a skill whose links into its own
+folder are dead, a binding rule that names no enforcer, and project-specific lines in your global file.
 
 From anywhere in your repo, one command audits the repo, the memory Claude Code keeps for
 it and your global `CLAUDE.md`. It finds the memory folder itself, from a subfolder or a
@@ -205,6 +208,13 @@ Every FAIL was then checked by hand:
   folder produced 37 FAILs for links that "won't ship", though nothing in that folder ships. In
   another, a model id in backticks, `anthropic/claude-haiku-4.5`, was read as a path. 1.4.1
   fixes both, and the self-test plants each case so it can't come back.
+
+**Rerun with 1.5.0's new checks** (2026-12-24, 91 checkouts on the same machine, copies and
+worktrees included): three new warnings, in two repositories, all real. In one, most of a large
+`AGENTS.md` never reached Claude Code, because the `CLAUDE.md` beside it didn't import it, and the
+file was also past Codex's cap. In the other, `AGENTS.md` was 4 bytes under that cap in git and
+over it on a Windows disk, where line endings add bytes. A first draft of the checks also raised
+four false alarms on files inside installed skills. They're fixed, and planted in the self-test.
 
 The rules come from about fifteen repositories worked with coding agents between June
 and September 2026. Every rule has an incident behind it, recorded in

@@ -2,6 +2,32 @@
 
 Each release raises `version` in `.claude-plugin/plugin.json` and is tagged `vX.Y.Z`.
 
+## 1.5.0 (2026-12-24)
+
+For repos that feed several agents. It started with a thank-you from someone running four of
+them (issue 3): testing that layout showed what the audit couldn't see.
+
+**Added**
+- `agents-md-unread`: an `AGENTS.md` that Claude Code never reads. By default it reads `AGENTS.md`
+  only when no `CLAUDE.md` or `CLAUDE.local.md` sits beside or above it. An `@` import, direct or
+  through another file, counts as reached, and so does a file whose lines are nearly all in
+  `CLAUDE.md`, as when both are generated from one source.
+- `codex-cap`: `AGENTS.md` files that total more than 32 KiB from the root down to a folder, where
+  Codex stops adding them by default. Measured as on disk, so Windows line endings count.
+- Other tools' instruction files are walked: `AGENTS.md` and `CLAUDE.md` in any dot-folder,
+  `.cursor/rules/`, `.github/copilot-instructions.md` and `.github/instructions/`. `--census`
+  lists the other markdown in dot-folders. Caches and installed packages are skipped.
+- `AGENTS.override.md` is checked like `AGENTS.md`.
+
+**Fixed**
+- `agent-file-size` counted lines only, so a 42 KB `AGENTS.md` with long lines passed. It now has a
+  byte budget as well: 24,000 for a root file, 8,000 for a folder file.
+- The skill and README said Claude Code always reads `AGENTS.md`, that folder `CLAUDE.md` files
+  reach Claude Code only, and that creating a file never loads a folder file or scoped rule. All
+  three are out of date.
+
+**Upgrading:** if CI runs `--strict`, these checks may turn it red the first time.
+
 ## 1.4.1 (2026-09-28)
 
 A run on 32 real repositories found two false alarm classes, and the README now shows what a

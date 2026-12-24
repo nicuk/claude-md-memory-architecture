@@ -5,6 +5,7 @@ This is the complete answer from one run of the skill. Nothing was edited or pic
 - **Asked:** the `audit-bloated-store` prompt in [evals/evals.json](../evals/evals.json), word for word: *My claude memory folder for my forecasting project feels bloated and every session seems to burn tokens re-reading it, and claude still redoes stuff. it's at &lt;fixture&gt;/forecast-memory . check it from 0 to 10 and tell me exactly what to fix. also should i add a CLAUDE.md in every folder of the repo to help?*
 - **On:** the made-up memory folder that `python evals/build_fixture.py <folder>` builds, for a demand forecaster at a small chain of bakeries. Every name, number and date in it is invented.
 - **Run:** 2026-09-28 with Cairn Memory 1.4.0, in a session that could not see the answer key.
+- **Since then:** Claude Code now loads a folder `CLAUDE.md` when it writes or edits a file there too, not only when it reads one. It still loads after planning, so the advice below stands.
 
 ---
 
