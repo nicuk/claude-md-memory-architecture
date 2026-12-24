@@ -48,7 +48,7 @@ file is a rule that tool never sees:
 
 - **Claude Code** reads `AGENTS.md` by itself (v2.1.277 or later), but by default only when there
   is no `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the working folder or above it.
-  Add any one of them and every `AGENTS.md` stops loading, without a message. Where both exist,
+  Add any one of them and every `AGENTS.md` below it stops loading. Where both exist,
   put `@AGENTS.md` in the `CLAUDE.md`. The audit reports the ones that don't (`agents-md-unread`).
 - **Codex** reads one `AGENTS.md` per folder from the root down to where it works, and stops
   adding them once they total 32 KiB by default. Keep them well under it (`codex-cap`).

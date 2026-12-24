@@ -55,7 +55,7 @@ None of this means the AI is getting worse. It means your project's memory is sc
 stale or in the wrong place. Cairn Memory gives every agent **one shared memory**, in
 `AGENTS.md`. Cursor and Codex read it. Claude Code reads it too, but by default only when the
 project has no `CLAUDE.md`: with both files and no import between them, Claude never sees
-`AGENTS.md` and says nothing about it. The audit catches that. Some layers are Claude Code's
+`AGENTS.md`. The audit catches that. Some layers are Claude Code's
 alone, such as `.claude/rules`. So a rule that matters gets one line in `AGENTS.md` as well,
 and a CI check or git hook that stops every agent. It
 also records what has already been decided, so settled questions stay settled.
