@@ -50,6 +50,8 @@ file is a rule that tool never sees:
   is no `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the working folder or above it.
   Add any one of them and every `AGENTS.md` below it stops loading. Where both exist,
   put `@AGENTS.md` in the `CLAUDE.md`. The audit reports the ones that don't (`agents-md-unread`).
+  It assumes sessions start at the repo root: one started in a folder with its own `CLAUDE.md` skips
+  a root `AGENTS.md` too, and the audit doesn't check for that.
 - **Codex** reads one `AGENTS.md` per folder from the root down to where it works, and stops
   adding them once they total 32 KiB by default. Keep them well under it (`codex-cap`).
 - **opencode** reads `AGENTS.md`, or `CLAUDE.md` in a folder that has no `AGENTS.md`.
